@@ -300,13 +300,12 @@ export default function SalesOrdersPage() {
             <table className="table-fit w-full text-sm">
               <colgroup>
                 <col style={{ width: '11%' }} />
-                {isInternal ? (
+                <col style={{ width: '16%' }} />
+                {isInternal && (
                   <>
                     <col style={{ width: '10%' }} />
                     <col style={{ width: '7%' }} />
                   </>
-                ) : (
-                  <col style={{ width: '11%' }} />
                 )}
                 <col style={{ width: '8%' }} />
                 {!isPortal && <col style={{ width: '6%' }} />}
@@ -318,13 +317,12 @@ export default function SalesOrdersPage() {
               <thead className="bg-gray-50 border-b border-gray-200">
                 <tr>
                   <th className="text-left py-3 px-4 font-medium text-gray-700 text-xs">SO #</th>
-                  {isInternal ? (
+                  <th className="text-left py-3 px-4 font-medium text-gray-700 text-xs">Customer</th>
+                  {isInternal && (
                     <>
                       <th className="text-left py-3 px-4 font-medium text-gray-700 text-xs">Dealer</th>
                       <th className={TH_CENTER}>Dealer No</th>
                     </>
-                  ) : (
-                    <th className="text-left py-3 px-4 font-medium text-gray-700 text-xs">Customer</th>
                   )}
                   <th className={TH_CENTER}>Status</th>
                   {!isPortal && <th className={TH_CENTER}>Collection</th>}
@@ -338,7 +336,7 @@ export default function SalesOrdersPage() {
                 {filtered.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={5 + (isInternal ? 2 : 1) + (!isPortal ? 2 : 0)}
+                      colSpan={6 + (isInternal ? 2 : 0) + (!isPortal ? 2 : 0)}
                       className="py-12 px-4 text-center"
                     >
                       <ShoppingBag className="w-12 h-12 text-gray-400 mx-auto mb-4" />
@@ -364,7 +362,10 @@ export default function SalesOrdersPage() {
                           {order.sales_order_no}
                         </button>
                       </td>
-                      {isInternal ? (
+                      <td className="py-4 px-4 text-gray-700 text-sm text-left" title={order.DirectoryCustomers?.customer_name ?? ''}>
+                        <span className="block truncate">{order.DirectoryCustomers?.customer_name ?? '—'}</span>
+                      </td>
+                      {isInternal && (
                         <>
                           <td className="py-4 px-4 text-gray-700 text-sm text-left">
                             <span className="block truncate">{order.Dealers?.dealer_name ?? '—'}</span>
@@ -373,10 +374,6 @@ export default function SalesOrdersPage() {
                             {order.Dealers?.dealer_no ?? '—'}
                           </td>
                         </>
-                      ) : (
-                        <td className="py-4 px-4 text-gray-700 text-sm text-left">
-                          <span className="block truncate">{order.DirectoryCustomers?.customer_name ?? '—'}</span>
-                        </td>
                       )}
                       <td className={TD_CENTER}>
                         <div className="flex justify-center">
