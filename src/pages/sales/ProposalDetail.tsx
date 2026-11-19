@@ -23,6 +23,7 @@ import { useActiveDealer } from '../../hooks/useActiveDealer';
 import type { Proposal, ProposalLine, ProposalCustomCategory, ProposalLineAddOn, ProposalLineAddOnPricingMode } from '../../types/proposals';
 import { generateProposalPDF, type ProposalPDFLine } from '../../lib/pdf/generateProposalPDF';
 import { generateMeasurementFormPDF, type MeasurementFormLine } from '../../lib/pdf/generateMeasurementFormPDF';
+import { generateDeliveryFormPDF, toDeliveryFormLine } from '../../lib/pdf/generateDeliveryFormPDF';
 import { formatDimensionsForProposalPDF } from '../../lib/formatDimensions';
 import { formatDraperyStyleLabel, formatDraperyTrackDescription } from '../../lib/drapery/labels';
 import { getLogoPathFromUrl } from '../../lib/dealerLogo';
@@ -30,7 +31,7 @@ import { useResolvedStorageUrl } from '../../hooks/useResolvedStorageUrl';
 import Input from '../../components/ui/Input';
 import Label from '../../components/ui/Label';
 import { Select as SelectShadcn, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/SelectShadcn';
-import { ChevronDown, ChevronRight, GripVertical, Plus, AlertTriangle, Printer, Eye, ArrowLeft, Download, Trash2, ExternalLink, Lock, Ruler, X, Pencil } from 'lucide-react';
+import { ChevronDown, ChevronRight, GripVertical, Plus, AlertTriangle, Printer, Eye, ArrowLeft, Download, Trash2, ExternalLink, Lock, Ruler, X, Pencil, ClipboardCheck } from 'lucide-react';
 import DetailPageLayout from '../../components/shared/DetailPageLayout';
 import StatusBadge from '../../components/shared/StatusBadge';
 import TimelineView from '../../components/shared/TimelineView';
@@ -2172,6 +2173,192 @@ export default function ProposalDetail({ proposalIdOverride }: ProposalDetailPro
     }
   }, [proposal, proposalId, displayLines, quoteLinesMap, configuredProductsMap, customer, contact, dealerLogoUrl, productTypeNameByCodeOrId]);
 
+  /**
+   * Delivery acceptance sheet from the PROPOSAL: every line the client sees,
+   * plus the same general header (customer, contact, address, description).
+   */
+  const handleDeliveryForm = useCallback(async () => {
+    if (!proposal || !proposalId) {
+      useUIStore.getState().addNotification({ type: 'error', title: 'Error', message: 'Open a proposal first.' });
+      return;
+    }
+    try {
+      let logoPngBase64: string | undefined;
+      let logoWidthPx = 100;
+      let logoHeightPx = 100;
+      let dealerName: string | undefined;
+
+      let logoUrlForPdf = dealerLogoUrl;
+      if (proposal.dealer_id) {
+        const { data: dealerData } = await supabase
+          .from('Dealers')
+          .select('logo_url, dealer_name')
+          .eq('id', proposal.dealer_id)
+          .maybeSingle();
+        dealerName = (dealerData as { dealer_name?: string } | null)?.dealer_name ?? undefined;
+        if (!logoUrlForPdf) logoUrlForPdf = (dealerData as { logo_url?: string } | null)?.logo_url ?? null;
+      }
+      const logoPath = getLogoPathFromUrl(logoUrlForPdf);
+      const cleanPath = logoPath ? logoPath.replace(/^\/+/, '') : null;
+      const logoUrlToLoad = cleanPath
+        ? supabase.storage.from('catalog-images').getPublicUrl(cleanPath).data.publicUrl
+        : /^https?:\/\//i.test(logoUrlForPdf ?? '') ? logoUrlForPdf! : null;
+      if (logoUrlToLoad) {
+        try {
+          const res = await fetch(logoUrlToLoad, { mode: 'cors', credentials: 'omit' });
+          if (res.ok) {
+            const blob = await res.blob();
+            if (blob.type.startsWith('image/')) {
+              logoPngBase64 = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onloadend = () => resolve(reader.result as string);
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+              });
+              const dims = await new Promise<{ w: number; h: number } | null>((resolve) => {
+                const img = new Image();
+                img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
+                img.onerror = () => resolve(null);
+                img.src = logoPngBase64!;
+              });
+              if (dims) { logoWidthPx = dims.w; logoHeightPx = dims.h; }
+            }
+          }
+        } catch { /* logo optional */ }
+      }
+
+      const creatorId = proposal.created_by_user_id ?? null;
+      const salesperson = creatorId
+        ? (await getAppUsersDisplayNames([creatorId])).get(creatorId) ?? 'System'
+        : 'System';
+
+      const pickStr = (...vals: unknown[]): string | null => {
+        for (const v of vals) {
+          if (typeof v === 'string' && v.trim()) return v;
+        }
+        return null;
+      };
+
+      const formLines = displayLines.map((line) => {
+        if (line.line_type === 'custom') {
+          const isMtm = line.custom_category === MADE_TO_MEASURE_CATEGORY;
+          const mtmPtName = isMtm && line.product_type_id
+            ? productTypeNameByCodeOrId.byId.get(line.product_type_id)
+            : null;
+          const mtmDrive =
+            isMtm && (line.drive_type === 'motor' || line.drive_type === 'motorized')
+              ? 'Motorized'
+              : isMtm && line.drive_type === 'manual'
+                ? 'Manual'
+                : null;
+          const productTypeLabel = isMtm
+            ? [mtmPtName, mtmDrive].filter(Boolean).join(' · ') || 'Made-to-measure'
+            : (CUSTOM_CATEGORIES.find((o) => o.value === (line.custom_category ?? 'other'))?.label
+              ?? line.custom_category
+              ?? 'Custom');
+          return toDeliveryFormLine({
+            area: line.area ?? null,
+            position: line.position ?? null,
+            product_type_name: productTypeLabel,
+            description: line.description ?? null,
+            quantity: Number(line.qty) || 1,
+          });
+        }
+
+        const snapFrozen = line.quote_line_snapshot as Record<string, unknown> | null | undefined;
+        const qlInfo = line.quote_line_id ? quoteLinesMap.get(line.quote_line_id) : undefined;
+        const productTypeRaw = (snapFrozen?.product_type as string | undefined) ?? qlInfo?.product_type ?? null;
+        const productTypeName =
+          (qlInfo?.product_type_id && productTypeNameByCodeOrId.byId.get(qlInfo.product_type_id)) ??
+          (productTypeRaw && productTypeNameByCodeOrId.byCode.get(productTypeRaw.trim().toLowerCase())) ??
+          productTypeRaw;
+        const isCatalogLine = String(productTypeRaw ?? '').trim().toLowerCase() === 'catalog';
+        const baseName = pickStr(snapFrozen?.name, snapFrozen?.sku, qlInfo?.name, qlInfo?.sku);
+        const catalogColor = isCatalogLine ? pickStr(qlInfo?.catalog_color) : null;
+        const styleCode = pickStr(
+          snapFrozen?.style_code,
+          snapFrozen?.styleCode,
+          (qlInfo?.config_snapshot as { style_code?: string; styleCode?: string } | null)?.style_code,
+          (qlInfo?.config_snapshot as { style_code?: string; styleCode?: string } | null)?.styleCode
+        );
+        const productLine = readDraperyProductLine(
+          snapFrozen as { product_line?: string; productLine?: string } | null,
+          qlInfo?.config_snapshot as { product_line?: string; productLine?: string } | null
+        );
+        const trackOnly =
+          Boolean(snapFrozen?.track_only) ||
+          Boolean((qlInfo?.config_snapshot as { track_only?: boolean } | null)?.track_only);
+        const draperyName = getDraperyTrackDescription({
+          productTypeName: productTypeName ?? null,
+          trackOnly,
+          productLine,
+          styleCode,
+        });
+        const collectionName = pickStr(snapFrozen?.collection_name, qlInfo?.collection_name);
+        const variantName = pickStr(snapFrozen?.variant_name, qlInfo?.variant_name);
+        const description =
+          (isCatalogLine && baseName
+            ? (catalogColor ? `${baseName} — ${catalogColor}` : baseName)
+            : null)
+          ?? draperyName
+          ?? baseName
+          ?? [collectionName, variantName].filter(Boolean).join(' - ')
+          ?? null;
+
+        return toDeliveryFormLine({
+          area: pickStr(snapFrozen?.area, qlInfo?.area),
+          position: pickStr(snapFrozen?.position, qlInfo?.position),
+          product_type_name: productTypeName ?? '—',
+          description,
+          quantity: Number(snapFrozen?.qty ?? qlInfo?.quantity ?? line.qty ?? 1) || 1,
+        });
+      });
+
+      const validUntil = headerForm.valid_until
+        || (proposal.valid_until ? proposal.valid_until.slice(0, 10) : '')
+        || defaultValidUntilFromCreatedAt(proposal.created_at);
+
+      const doc = generateDeliveryFormPDF(formLines, {
+        document_no: headerForm.proposal_no || proposal.proposal_no || proposal.id.slice(0, 8),
+        reference: quote?.quote_no ? `Quote ${quote.quote_no}` : null,
+        customer_name: customer?.customer_name ?? null,
+        contact_name: contact?.contact_name ?? contact?.contact_email ?? null,
+        email: contact?.contact_email ?? customer?.customer_email ?? null,
+        phone: customer?.customer_phone ?? null,
+        address: normalizeAddressText(customer?.address ?? null) || null,
+        description: headerForm.description?.trim() || proposal.description || null,
+        salesperson,
+        valid_until: validUntil || null,
+        dealerName,
+        date: proposal.created_at || new Date().toISOString(),
+        logoPngBase64,
+        logoWidthPx,
+        logoHeightPx,
+      });
+
+      const blob = doc.output('blob');
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank');
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err: any) {
+      console.error('Error generating delivery form:', err);
+      useUIStore.getState().addNotification({ type: 'error', title: 'Error', message: err?.message || 'Failed to generate delivery form' });
+    }
+  }, [
+    proposal,
+    proposalId,
+    displayLines,
+    quoteLinesMap,
+    customer,
+    contact,
+    dealerLogoUrl,
+    productTypeNameByCodeOrId,
+    headerForm.proposal_no,
+    headerForm.description,
+    headerForm.valid_until,
+    quote?.quote_no,
+  ]);
+
   if (!proposalId) {
     return (
       <div className="p-6">
@@ -2298,6 +2485,18 @@ export default function ProposalDetail({ proposalIdOverride }: ProposalDetailPro
             >
               <Ruler className="w-4 h-4 shrink-0 text-gray-500" />
               Measurement Form
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="w-full px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 flex items-center gap-2"
+              onClick={() => {
+                handleDeliveryForm();
+                setPrintDropdownOpen(false);
+              }}
+            >
+              <ClipboardCheck className="w-4 h-4 shrink-0 text-gray-500" />
+              Delivery Form
             </button>
           </div>
         )}

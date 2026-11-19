@@ -17,7 +17,7 @@ import { useDirectoryCustomers } from '../../hooks/useDirectoryCustomers';
 import { useCreateQuote, useUpdateQuote, useQuoteLines, approveQuote, normalizeStatus } from '../../hooks/useQuotes';
 import { useProductTypes } from '../../hooks/useProductTypes';
 import { QuoteStatus } from '../../types/catalog';
-import { Plus, Edit, Trash2, X, Download, GripVertical, Eye, Copy, FileText, Printer, ChevronDown, Settings2, ArrowLeft, Ruler, ShoppingBag, Ban, Check } from 'lucide-react';
+import { Plus, Edit, Trash2, X, Download, GripVertical, Eye, Copy, FileText, Printer, ChevronDown, Settings2, ArrowLeft, Ruler, ShoppingBag, Ban, Check, ClipboardCheck } from 'lucide-react';
 import { useProposalsByQuote, createProposalFromQuote } from '../../hooks/useProposals';
 import { useActiveDealer } from '../../hooks/useActiveDealer';
 import ProductConfigurator from './ProductConfigurator';
@@ -30,6 +30,7 @@ import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import StatusBadge from '../../components/shared/StatusBadge';
 import { generateQuotePDF, type PDFVariant } from '../../lib/pdf/generateQuotePDF';
 import { generateMeasurementFormPDF, type MeasurementFormLine } from '../../lib/pdf/generateMeasurementFormPDF';
+import { generateDeliveryFormPDF, toDeliveryFormLine } from '../../lib/pdf/generateDeliveryFormPDF';
 import { getLogoPathFromUrl } from '../../lib/dealerLogo';
 import { useCostSettings } from '../../hooks/useCosts';
 import { useDealerTiers } from '../../hooks/useDealerTiers';
@@ -4861,6 +4862,100 @@ export default function QuoteNew() {
     }
   };
 
+  const handleDeliveryForm = async () => {
+    if (!quoteId || !quoteData) {
+      useUIStore.getState().addNotification({ type: 'error', title: 'Error', message: 'Save the quote first.' });
+      return;
+    }
+    try {
+      let logoPngBase64: string | undefined;
+      let logoWidthPx = 100;
+      let logoHeightPx = 100;
+
+      const dealerId = quoteData.dealer_id ?? null;
+      let dealerLogoUrl: string | null = null;
+      let dealerName: string | undefined;
+      if (dealerId) {
+        const { data: dealerData } = await supabase.from('Dealers').select('logo_url, dealer_name').eq('id', dealerId).maybeSingle();
+        dealerLogoUrl = (dealerData as { logo_url?: string } | null)?.logo_url?.trim() || null;
+        dealerName = (dealerData as { dealer_name?: string } | null)?.dealer_name ?? undefined;
+      }
+      const logoPath = getLogoPathFromUrl(dealerLogoUrl);
+      const cleanPath = logoPath ? logoPath.replace(/^\/+/, '') : null;
+      const logoUrlToLoad = cleanPath
+        ? supabase.storage.from('catalog-images').getPublicUrl(cleanPath).data.publicUrl
+        : /^https?:\/\//i.test(dealerLogoUrl ?? '') ? dealerLogoUrl! : null;
+
+      if (logoUrlToLoad) {
+        try {
+          const res = await fetch(logoUrlToLoad, { mode: 'cors', credentials: 'omit' });
+          if (res.ok) {
+            const blob = await res.blob();
+            if (blob.type.startsWith('image/')) {
+              logoPngBase64 = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onloadend = () => resolve(reader.result as string);
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+              });
+            }
+          }
+          if (logoPngBase64) {
+            const dims = await new Promise<{ w: number; h: number } | null>((resolve) => {
+              const img2 = new Image();
+              img2.onload = () => resolve({ w: img2.naturalWidth, h: img2.naturalHeight });
+              img2.onerror = () => resolve(null);
+              img2.src = logoPngBase64!;
+            });
+            if (dims) { logoWidthPx = dims.w; logoHeightPx = dims.h; }
+          }
+        } catch { /* logo unavailable */ }
+      }
+
+      const projectAddr = (quoteData as any).project_address?.trim() || watch('project_address')?.trim() || null;
+      const customerAddr = selectedCustomer
+        ? [
+            (selectedCustomer as any).street_address_line_1,
+            (selectedCustomer as any).street_address_line_2,
+            [(selectedCustomer as any).city, (selectedCustomer as any).state, (selectedCustomer as any).zip_code].filter(Boolean).join(', '),
+            (selectedCustomer as any).country,
+          ].filter(Boolean).join(', ') || null
+        : null;
+
+      const formLines = quoteLines.map((line: any) => toDeliveryFormLine({
+        area: line.area,
+        position: line.position,
+        product_type: line.product_type,
+        product_type_name: line.ProductType?.name ?? null,
+        collection_name: line.collection_name,
+        variant_name: line.variant_name,
+        name: line.name,
+        catalog_color: line.catalog_color,
+        quantity: line.quantity,
+      }));
+
+      const doc = generateDeliveryFormPDF(formLines, {
+        document_no: quoteData.quote_no || watch('quote_no'),
+        customer_name: selectedCustomer?.customer_name ?? null,
+        contact_name: selectedContact?.contact_name ?? null,
+        address: projectAddr || customerAddr,
+        dealerName,
+        date: new Date().toISOString(),
+        logoPngBase64,
+        logoWidthPx,
+        logoHeightPx,
+      });
+
+      const blob = doc.output('blob');
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank');
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err: any) {
+      console.error('Error generating delivery form:', err);
+      useUIStore.getState().addNotification({ type: 'error', title: 'Error', message: err.message || 'Failed to generate delivery form' });
+    }
+  };
+
   // Handle form submit
   const onSubmit = async (
     data: QuoteFormValues,
@@ -5179,6 +5274,18 @@ export default function QuoteNew() {
                   >
                     <Ruler className="w-4 h-4 shrink-0 text-gray-500" />
                     Measurement Form
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="w-full px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 flex items-center gap-2"
+                    onClick={() => {
+                      handleDeliveryForm();
+                      setPrintDropdownOpen(false);
+                    }}
+                  >
+                    <ClipboardCheck className="w-4 h-4 shrink-0 text-gray-500" />
+                    Delivery Form
                   </button>
                   {quoteId && persistedStatus === 'draft' && (
                     <button

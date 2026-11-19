@@ -16,6 +16,8 @@ import { useSubmoduleNav } from '../../hooks/useSubmoduleNav';
 import { useSOFulfillmentSummary } from '../../hooks/useInventoryAllocations';
 import { usePayments } from '../../hooks/usePayments';
 import { generateInvoicePDF } from '../../lib/pdf/generateInvoicePDF';
+import { generateDeliveryFormPDF, toDeliveryFormLine } from '../../lib/pdf/generateDeliveryFormPDF';
+import { getLogoPathFromUrl } from '../../lib/dealerLogo';
 import type { InvoicePDFData, InvoicePDFDealer, InvoicePDFLine, GenerateInvoicePDFOptions } from '../../lib/pdf/generateInvoicePDF';
 import SOAttachmentsTab from '../../components/sales/SOAttachmentsTab';
 import SOPerformanceTab from '../../components/sales/SOPerformanceTab';
@@ -577,10 +579,128 @@ export default function SalesOrderDetail() {
     (l) => supplyOnlyCodes.has(l.product_type ?? '')
   );
 
+  const handleDeliveryForm = useCallback(async () => {
+    if (!so) return;
+    setActionsOpen(false);
+    try {
+      let logoPngBase64: string | undefined;
+      let logoWidthPx = 100;
+      let logoHeightPx = 100;
+      let dealerName = so.Dealers?.dealer_name ?? undefined;
+      let address: string | null = null;
+      let contactName: string | null = null;
+      let quoteNo: string | null = so.Quotes?.quote_no ?? null;
+
+      if (so.dealer_id) {
+        const { data: dealerData } = await supabase
+          .from('Dealers')
+          .select('logo_url, dealer_name')
+          .eq('id', so.dealer_id)
+          .maybeSingle();
+        dealerName = (dealerData as { dealer_name?: string } | null)?.dealer_name ?? dealerName;
+        const logoUrl = (dealerData as { logo_url?: string } | null)?.logo_url?.trim() || null;
+        const logoPath = getLogoPathFromUrl(logoUrl);
+        const cleanPath = logoPath ? logoPath.replace(/^\/+/, '') : null;
+        const logoUrlToLoad = cleanPath
+          ? supabase.storage.from('catalog-images').getPublicUrl(cleanPath).data.publicUrl
+          : /^https?:\/\//i.test(logoUrl ?? '') ? logoUrl! : null;
+        if (logoUrlToLoad) {
+          try {
+            const res = await fetch(logoUrlToLoad, { mode: 'cors', credentials: 'omit' });
+            if (res.ok && (await res.clone().blob()).type.startsWith('image/')) {
+              const blob = await res.blob();
+              logoPngBase64 = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onloadend = () => resolve(reader.result as string);
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+              });
+              const dims = await new Promise<{ w: number; h: number } | null>((resolve) => {
+                const img = new Image();
+                img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
+                img.onerror = () => resolve(null);
+                img.src = logoPngBase64!;
+              });
+              if (dims) { logoWidthPx = dims.w; logoHeightPx = dims.h; }
+            }
+          } catch { /* logo optional */ }
+        }
+      }
+
+      let formLines = lines.map((line) => toDeliveryFormLine({
+        product_type: line.product_type,
+        collection_name: line.collection_name,
+        variant_name: line.variant_name,
+        description: line.description,
+        name: line.CatalogItems?.name ?? null,
+        quantity: line.quantity,
+      }));
+
+      if (so.quote_id) {
+        const { data: quote } = await supabase
+          .from('Quotes')
+          .select('quote_no, project_address, contact_id')
+          .eq('id', so.quote_id)
+          .maybeSingle();
+        quoteNo = (quote as { quote_no?: string } | null)?.quote_no ?? quoteNo;
+        address = (quote as { project_address?: string | null } | null)?.project_address?.trim() || null;
+        const contactId = (quote as { contact_id?: string | null } | null)?.contact_id;
+        if (contactId) {
+          const { data: contact } = await supabase
+            .from('DirectoryContacts')
+            .select('contact_name')
+            .eq('id', contactId)
+            .maybeSingle();
+          contactName = (contact as { contact_name?: string } | null)?.contact_name ?? null;
+        }
+
+        const { data: quoteLines } = await supabase
+          .from('QuoteLines')
+          .select('area, position, product_type, product_type_id, collection_name, variant_name, name, quantity, sort_order')
+          .eq('quote_id', so.quote_id)
+          .order('sort_order', { ascending: true, nullsFirst: false });
+
+        if (quoteLines && quoteLines.length > 0) {
+          const typeIds = [...new Set(quoteLines.map((l: { product_type_id?: string | null }) => l.product_type_id).filter(Boolean))] as string[];
+          const typeNames = new Map<string, string>();
+          if (typeIds.length > 0) {
+            const { data: types } = await supabase.from('ProductTypes').select('id, name').in('id', typeIds);
+            (types ?? []).forEach((t: { id: string; name: string }) => typeNames.set(t.id, t.name));
+          }
+          formLines = quoteLines.map((line: any) => toDeliveryFormLine({
+            ...line,
+            product_type_name: line.product_type_id ? typeNames.get(line.product_type_id) ?? null : null,
+          }));
+        }
+      }
+
+      const doc = generateDeliveryFormPDF(formLines, {
+        document_no: so.sales_order_no,
+        reference: quoteNo ? `Quote ${quoteNo}` : null,
+        customer_name: so.DirectoryCustomers?.customer_name ?? null,
+        contact_name: contactName,
+        address,
+        dealerName,
+        date: new Date().toISOString(),
+        logoPngBase64,
+        logoWidthPx,
+        logoHeightPx,
+      });
+      const blob = doc.output('blob');
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank');
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err: any) {
+      addNotification({ type: 'error', title: 'Error', message: err?.message || 'Could not generate the delivery form.' });
+    }
+  }, [so, lines, addNotification]);
+
   const actionButtons = useMemo(() => {
     if (!so) return [];
     const status = (so.status || 'draft').toLowerCase();
-    const btns: { label: string; onClick: () => void; status?: string; disabled?: boolean; title?: string }[] = [];
+    const btns: { label: string; onClick: () => void; status?: string; disabled?: boolean; title?: string }[] = [
+      { label: 'Delivery Form', onClick: () => { void handleDeliveryForm(); } },
+    ];
     if (status === 'confirmed') {
       btns.push({ label: 'Put On Hold', onClick: () => handleTransition('on_hold'), status: 'on_hold' });
       btns.push({ label: 'Mark Completed', onClick: () => handleTransition('delivered'), status: 'delivered' });
@@ -605,7 +725,7 @@ export default function SalesOrderDetail() {
       }
     }
     return btns;
-  }, [so, isInternal, handleTransition, handleCreateMO, isSupplyOnlyOrder, financialSummary]);
+  }, [so, isInternal, handleTransition, handleCreateMO, isSupplyOnlyOrder, financialSummary, handleDeliveryForm]);
 
   const currentMfgStepIndex = useMemo(() => {
     if (mos.length === 0) return -1;
