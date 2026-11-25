@@ -843,7 +843,7 @@ export function useQuoteLines(quoteId: string | null) {
 export function useCreateQuote() {
   const [isCreating, setIsCreating] = useState(false);
   const { activeOrganizationId } = useOrganizationContext();
-  const { userType, internalRole } = useAccessContext();
+  const { userType } = useAccessContext();
 
   const createQuote = async (quoteData: Omit<Quote, 'id' | 'organization_id' | 'dealer_id' | 'created_at' | 'updated_at' | 'deleted' | 'archived'> & { dealer_id?: string | null }) => {
     if (!activeOrganizationId) {
@@ -857,22 +857,36 @@ export function useCreateQuote() {
         throw new Error('User not authenticated');
       }
 
-      let finalDealerId = quoteData.dealer_id;
+      let finalDealerId = quoteData.dealer_id ?? null;
 
-      // No dealer in the payload: resolve the ACTIVE dealer (multi-dealer aware).
-      // The legacy DealerUsers row always points to the user's original dealer, so it
-      // is only a last resort for accounts that predate AppUsers memberships.
+      let isCompanyUser = userType === 'internal';
+      if (!isCompanyUser && userType !== 'portal') {
+        const { data: appUser } = await supabase
+          .from('AppUsers')
+          .select('user_type')
+          .eq('auth_user_id', user.id)
+          .eq('deleted', false)
+          .in('status', ['active', 'invited'])
+          .limit(1)
+          .maybeSingle();
+        isCompanyUser = (appUser as { user_type?: string } | null)?.user_type === 'org';
+      }
+
+      // Company users must name the dealer. Do not invent one from the session,
+      // the oldest dealer, or a DealerUsers row (that path was assigning Claroscuro).
+      if (isCompanyUser && !finalDealerId) {
+        throw new Error('Select a dealer before creating a quote.');
+      }
+
+      // Portal users: resolve the active dealer when the form did not send one.
       if (!finalDealerId) {
         const { data: activeDealer } = await supabase.rpc('get_current_dealer_id');
         if (activeDealer) {
           finalDealerId = activeDealer as string;
-          if (import.meta.env.DEV) {
-            console.log('[useCreateQuote] Auto-detected dealer_id from active dealer:', finalDealerId);
-          }
         }
       }
 
-      if (!finalDealerId) {
+      if (!finalDealerId && !isCompanyUser) {
         const { data: portalUser, error: portalError } = await supabase
           .from('DealerUsers')
           .select('id, dealer_id')
@@ -884,33 +898,7 @@ export function useCreateQuote() {
 
         if (!portalError && portalUser?.dealer_id) {
           finalDealerId = portalUser.dealer_id;
-          if (import.meta.env.DEV) {
-            console.log('[useCreateQuote] Auto-detected dealer_id from legacy Dealer User:', finalDealerId);
-          }
         }
-      }
-
-      const normalizedInternalRole = (internalRole ?? '').toString().trim().toLowerCase();
-      const requiredDealerRoles = new Set(['superadmin', 'admin', 'sales', 'sales_coordinator']);
-      let dealerIsRequired = userType === 'internal' && requiredDealerRoles.has(normalizedInternalRole);
-
-      // Fallback for race conditions while access context is still resolving.
-      if (userType === 'internal' && !dealerIsRequired && !normalizedInternalRole) {
-        const { data: appUserRole } = await supabase
-          .from('AppUsers')
-          .select('role_code')
-          .eq('auth_user_id', user.id)
-          .eq('user_type', 'org')
-          .eq('deleted', false)
-          .in('status', ['active', 'invited'])
-          .limit(1)
-          .maybeSingle();
-        const roleCode = (appUserRole?.role_code ?? '').toString().trim().toLowerCase();
-        dealerIsRequired = requiredDealerRoles.has(roleCode);
-      }
-
-      if (dealerIsRequired && !finalDealerId) {
-        throw new Error('Dealer Acting As is required to create a Quote for your role.');
       }
 
       const { data, error } = await supabase
