@@ -800,7 +800,7 @@ function QuoteProposalsSection({ quoteId, quoteLineCount = 0 }: { quoteId: strin
 export default function QuoteNew() {
   const { activeOrganizationId } = useOrganizationContext();
   const { userType, isPortal, internalRole } = useAccessContext();
-  const { activeDealerId: filterDealerId } = useActiveDealer();
+  const { activeDealerId: filterDealerId, setActiveDealerId, dealers } = useActiveDealer();
   const { createQuote, isCreating } = useCreateQuote();
   const { updateQuote, isUpdating } = useUpdateQuote();
   const [quoteId, setQuoteId] = useState<string | null>(null);
@@ -906,9 +906,9 @@ export default function QuoteNew() {
     userType === 'internal' &&
     ['superadmin', 'admin', 'sales', 'sales_coordinator'].includes(normalizedInternalRole);
   const canManageGlobalDiscount = canManageOrgQuoteTools;
-  const requiresActingDealerSelection =
-    userType === 'internal' &&
-    ['superadmin', 'admin', 'sales', 'sales_coordinator'].includes(normalizedInternalRole);
+  // Any company user must pick a dealer. Never fall back to the oldest dealer
+  // (Claroscuro), the customer's dealer, or a leftover session dealer.
+  const requiresActingDealerSelection = userType === 'internal';
 
   // Form setup
   const {
@@ -934,8 +934,10 @@ export default function QuoteNew() {
   const selectedCustomerId = watch('customer_id');
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId);
   const selectedCustomerDealerId = selectedCustomer?.dealer_id ?? null;
-  const effectiveDealerIdForCreate =
-    dealerInfo?.id ?? selectedCustomerDealerId ?? quoteData?.dealer_id ?? filterDealerId ?? null;
+  // New quotes by a company user belong only to the dealer they explicitly chose.
+  const effectiveDealerIdForCreate = requiresActingDealerSelection
+    ? (filterDealerId ?? null)
+    : (dealerInfo?.id ?? selectedCustomerDealerId ?? quoteData?.dealer_id ?? filterDealerId ?? null);
   const missingRequiredDealerForCreate =
     !quoteId &&
     requiresActingDealerSelection &&
@@ -1288,25 +1290,19 @@ export default function QuoteNew() {
             }
           }
         } else {
-          // Internal user: use acting-as dealer when selected.
-          // For roles that require explicit acting-as, never auto-pick a fallback dealer.
+          // Company user: only the dealer selected in Dealer filter. No automatic dealer.
           const targetDealerId = filterDealerId;
-          if (!targetDealerId && requiresActingDealerSelection) {
+          if (!targetDealerId) {
             setDealerInfo(null);
             return;
           }
-          let query = supabase
+          const query = supabase
             .from('Dealers')
             .select('id, dealer_name, dealer_no, dealer_tier_id')
             .eq('organization_id', activeOrganizationId)
             .eq('deleted', false)
-            .eq('status', 'active');
-
-          if (targetDealerId) {
-            query = query.eq('id', targetDealerId);
-          } else {
-            query = query.order('created_at', { ascending: true }).limit(1);
-          }
+            .eq('status', 'active')
+            .eq('id', targetDealerId);
 
           const { data: dealers, error: dealersError } = await query;
 
@@ -1323,6 +1319,8 @@ export default function QuoteNew() {
               number: dealer.dealer_no || null,
               dealer_tier_id: dealer.dealer_tier_id ?? null,
             });
+          } else {
+            setDealerInfo(null);
           }
         }
       } catch (err) {
@@ -1331,7 +1329,7 @@ export default function QuoteNew() {
     };
 
     loadDealerInfo();
-  }, [isPortal, activeOrganizationId, filterDealerId, requiresActingDealerSelection, quoteId]);
+  }, [isPortal, activeOrganizationId, filterDealerId, quoteId]);
 
   // Generate quote number for new quotes only (not when editing)
   useEffect(() => {
@@ -3668,12 +3666,14 @@ export default function QuoteNew() {
       useUIStore.getState().addNotification({ type: 'error', title: 'Error', message: 'No organization selected' });
       return null;
     }
-    const effectiveDealerId = dealerInfo?.id ?? selectedCustomerDealerId ?? quoteData?.dealer_id ?? filterDealerId ?? null;
-    if (requiresActingDealerSelection && !effectiveDealerId) {
+    const effectiveDealerId = userType === 'internal'
+      ? (filterDealerId ?? null)
+      : (dealerInfo?.id ?? selectedCustomerDealerId ?? filterDealerId ?? null);
+    if (userType === 'internal' && !effectiveDealerId) {
       useUIStore.getState().addNotification({
         type: 'error',
         title: 'Dealer required',
-        message: 'Select a Dealer in Acting As before creating a Quote.',
+        message: 'Select a dealer before creating a quote.',
       });
       return null;
     }
@@ -4970,12 +4970,14 @@ export default function QuoteNew() {
       return;
     }
 
-    const effectiveDealerId = dealerInfo?.id ?? selectedCustomerDealerId ?? quoteData?.dealer_id ?? filterDealerId ?? null;
-    if (!quoteId && requiresActingDealerSelection && !effectiveDealerId) {
+    const effectiveDealerId = !quoteId && userType === 'internal'
+      ? (filterDealerId ?? null)
+      : (quoteData?.dealer_id ?? dealerInfo?.id ?? selectedCustomerDealerId ?? filterDealerId ?? null);
+    if (!quoteId && userType === 'internal' && !effectiveDealerId) {
       useUIStore.getState().addNotification({
         type: 'error',
         title: 'Dealer required',
-        message: 'Select a Dealer in Acting As before creating a Quote.',
+        message: 'Select a dealer before creating a quote.',
       });
       return;
     }
@@ -5421,9 +5423,30 @@ export default function QuoteNew() {
         {/* RIGHT CARD: Dealer / Quote Info + Summary */}
         <div className="rounded-lg border border-gray-200 bg-white p-6 shadow-sm flex flex-col justify-end">
           <div className="space-y-3">
-            {missingRequiredDealerForCreate && (
-              <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                Dealer required
+            {userType === 'internal' && !quoteId && (
+              <div>
+                <Label htmlFor="quote-dealer">Dealer *</Label>
+                <SelectShadcn
+                  value={filterDealerId || 'none'}
+                  onValueChange={(value) => setActiveDealerId(value === 'none' ? null : value)}
+                >
+                  <SelectTrigger id="quote-dealer">
+                    <SelectValue placeholder="Select a dealer" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Select a dealer</SelectItem>
+                    {dealers.map((dealer) => (
+                      <SelectItem key={dealer.id} value={dealer.id}>
+                        {dealer.dealer_name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </SelectShadcn>
+                {missingRequiredDealerForCreate && (
+                  <p className="text-amber-700 text-xs mt-1">
+                    Choose the dealer this quote belongs to. It is not assigned automatically.
+                  </p>
+                )}
               </div>
             )}
             {dealerInfo && (
