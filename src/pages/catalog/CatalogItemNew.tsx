@@ -699,7 +699,7 @@ export default function CatalogItemNew() {
     const s = msrpRow.shipping_pct    || 0;
     const t = supplyOrigin === 'local' ? 0 : (msrpRow.import_tax_pct || 0);
     const m = msrpRow.minimum_margin_pct || 0.35;
-    const p = msrpRow.msrp_pct         || 0.65;
+    const p = msrpRow.msrp_pct         || 0.60;
 
     const shipping    = Math.round(liveCost * s * 10000) / 10000;
     const importTax   = Math.round(liveCost * (1 + s) * t * 10000) / 10000;

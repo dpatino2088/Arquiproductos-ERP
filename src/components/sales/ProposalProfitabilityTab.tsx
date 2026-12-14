@@ -199,8 +199,16 @@ export default function ProposalProfitabilityTab({
     const totalDiscounts = globalDiscountAmount + installationDiscountAmount;
     const totalCost = materialsCost + installationCost + shippingCost + serviceCost + otherCost;
     const saleBeforeTax = subtotal;
+    // List is the sale before those discounts. A $20 cut on a $100 sale is 20% of the list.
+    const listSale = saleBeforeTax + totalDiscounts;
+    const discountOnListPct = listSale > 0 ? (totalDiscounts / listSale) * 100 : 0;
+    const listProfit = listSale - totalCost;
+    const listMarginPct = listSale > 0 ? (listProfit / listSale) * 100 : 0;
     const grossProfit = saleBeforeTax - totalCost;
     const marginPct = saleBeforeTax > 0 ? (grossProfit / saleBeforeTax) * 100 : 0;
+    const lineSaleTotal = lineDetails.reduce((sum, d) => sum + d.salePrice, 0);
+    const lineProfitTotal = lineDetails.reduce((sum, d) => sum + d.profit, 0);
+    const lineMarginPct = lineSaleTotal > 0 ? (lineProfitTotal / lineSaleTotal) * 100 : 0;
 
     return {
       materialsCost,
@@ -209,11 +217,17 @@ export default function ProposalProfitabilityTab({
       serviceCost,
       otherCost,
       totalDiscounts,
+      discountOnListPct,
       totalCost,
+      listSale,
+      listMarginPct,
       grossProfit,
       marginPct,
       saleBeforeTax,
       lineDetails,
+      lineSaleTotal,
+      lineProfitTotal,
+      lineMarginPct,
     };
   }, [lines, quoteLinesMap, addonsMap, lineTotals, globalDiscountAmount, installationDiscountAmount, subtotal]);
 
@@ -339,30 +353,53 @@ export default function ProposalProfitabilityTab({
                   <span className="font-semibold text-gray-900 tabular-nums">{fmt(analysis.totalCost, currency)}</span>
                 </div>
               </div>
+              {analysis.totalDiscounts > 0 && (
+                <div className="flex justify-between text-sm">
+                  <span className="text-gray-600">List price</span>
+                  <span className="font-semibold text-gray-900 tabular-nums">{fmt(analysis.listSale, currency)}</span>
+                </div>
+              )}
               <BreakdownRow
                 color="#ef4444"
-                label="Discounts Given"
-                sublabel={[
-                  globalDiscountPct > 0 ? `Global ${globalDiscountPct}%` : null,
-                  installationDiscountPct > 0 ? `Labor ${installationDiscountPct}%` : null,
-                ].filter(Boolean).join(' + ') || 'None'}
+                label="Discount on list"
+                sublabel={
+                  analysis.totalDiscounts > 0
+                    ? [
+                        `${analysis.discountOnListPct.toFixed(1)}% of the list price`,
+                        globalDiscountPct > 0 && installationDiscountPct > 0 ? `Global ${globalDiscountPct}%` : null,
+                        installationDiscountPct > 0 ? `Labor ${installationDiscountPct}% of installation` : null,
+                      ].filter(Boolean).join(' · ')
+                    : 'None'
+                }
                 amount={analysis.totalDiscounts}
                 currency={currency}
                 negative
               />
+              {analysis.totalDiscounts > 0 && (
+                <div className="flex justify-between text-sm">
+                  <span className="text-gray-600">Sale after discount</span>
+                  <span className="font-semibold text-gray-900 tabular-nums">{fmt(analysis.saleBeforeTax, currency)}</span>
+                </div>
+              )}
               <BreakdownRow
                 color={COLORS.profit}
                 label="Gross Profit"
-                sublabel={`Margin: ${analysis.marginPct.toFixed(1)}%`}
+                sublabel={
+                  analysis.totalDiscounts > 0
+                    ? `Margin on sale ${analysis.marginPct.toFixed(1)}% · Margin on list ${analysis.listMarginPct.toFixed(1)}%`
+                    : `Margin on sale ${analysis.marginPct.toFixed(1)}%`
+                }
                 amount={analysis.grossProfit}
                 currency={currency}
                 highlight
               />
               <div className="border-t border-gray-200 pt-3 space-y-1">
-                <div className="flex justify-between text-sm">
-                  <span className="text-gray-600">Sale (before tax)</span>
-                  <span className="font-semibold text-gray-900 tabular-nums">{fmt(analysis.saleBeforeTax, currency)}</span>
-                </div>
+                {analysis.totalDiscounts <= 0 && (
+                  <div className="flex justify-between text-sm">
+                    <span className="text-gray-600">Sale (before tax)</span>
+                    <span className="font-semibold text-gray-900 tabular-nums">{fmt(analysis.saleBeforeTax, currency)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-sm">
                   <span className="text-gray-600">Tax</span>
                   <span className="tabular-nums text-gray-700">{fmt(taxAmount, currency)}</span>
@@ -435,17 +472,22 @@ export default function ProposalProfitabilityTab({
                 <tr className="border-t-2 border-gray-300">
                   <td className="py-3 pr-3 font-bold text-gray-900" colSpan={2}>Total</td>
                   <td className="py-3 px-2 text-right tabular-nums font-bold text-gray-900">{fmt(analysis.totalCost, currency)}</td>
-                  <td className="py-3 px-2 text-right tabular-nums font-bold text-gray-900">{fmt(analysis.saleBeforeTax, currency)}</td>
-                  <td className={`py-3 px-2 text-right tabular-nums font-bold ${analysis.grossProfit >= 0 ? 'text-green-700' : 'text-red-600'}`}>
-                    {fmt(analysis.grossProfit, currency)}
+                  <td className="py-3 px-2 text-right tabular-nums font-bold text-gray-900">{fmt(analysis.lineSaleTotal, currency)}</td>
+                  <td className={`py-3 px-2 text-right tabular-nums font-bold ${analysis.lineProfitTotal >= 0 ? 'text-green-700' : 'text-red-600'}`}>
+                    {fmt(analysis.lineProfitTotal, currency)}
                   </td>
-                  <td className={`py-3 pl-2 text-right tabular-nums font-bold ${analysis.marginPct >= 0 ? 'text-green-700' : 'text-red-600'}`}>
-                    {analysis.marginPct.toFixed(1)}%
+                  <td className={`py-3 pl-2 text-right tabular-nums font-bold ${analysis.lineMarginPct >= 0 ? 'text-green-700' : 'text-red-600'}`}>
+                    {analysis.lineMarginPct.toFixed(1)}%
                   </td>
                 </tr>
               </tfoot>
             </table>
           </div>
+          {analysis.totalDiscounts > 0 && (
+            <p className="text-xs text-gray-500 mt-3">
+              Each line margin is profit on that line&apos;s list price. The {analysis.discountOnListPct.toFixed(1)}% discount is taken off the list in the summary above, and the margin on the sale after that discount is separate.
+            </p>
+          )}
         </div>
       )}
 

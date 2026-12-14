@@ -175,7 +175,7 @@ export default function CostEngineSettings() {
       shipping_percentage: 15.0000,
       import_tax_percent: 0,
       tax_percent: 7, // Default 7% tax (0.07 in DB). Used in Proposals.
-      msrp_pct: 65, // Default 65% MSRP (0.65 in DB)
+      msrp_pct: 60, // Default 60% MSRP (0.60 in DB)
       min_margin_pct: 35, // Default 35% minimum margin (margin-on-sale, used as pricing floor)
     },
   });
@@ -453,7 +453,7 @@ export default function CostEngineSettings() {
     if (settings) {
       console.log('📥 Loading CostSettings into form:', {
         default_msrp_pct: settings.default_msrp_pct,
-        default_msrp_pct_ui: Math.round((settings.default_msrp_pct || 0.65) * 100),
+        default_msrp_pct_ui: Math.round((settings.default_msrp_pct || 0.60) * 100),
       });
       
       // DB: 0.10 → UI: 10 (rounded)
@@ -464,7 +464,7 @@ export default function CostEngineSettings() {
       setValue('import_tax_percent', Math.round(settings.global_import_tax_pct * 100));
       setValue('tax_percent', Math.round((settings.tax_pct ?? 0.07) * 100));
       
-      const msrpValue = Math.round((settings.default_msrp_pct || 0.65) * 100);
+      const msrpValue = Math.round((settings.default_msrp_pct || 0.60) * 100);
       console.log('📥 Setting msrp_pct to:', msrpValue);
       setValue('msrp_pct', msrpValue);
       
@@ -482,7 +482,7 @@ export default function CostEngineSettings() {
       // MSRP % (default): preserve existing value when not in form
       const msrpPct = data.msrp_pct != null
         ? data.msrp_pct / 100
-        : (settings?.default_msrp_pct ?? 0.65);
+        : (settings?.default_msrp_pct ?? 0.60);
       const laborPctValue = data.labor_cost_percentage / 100;
       const payload = {
         labor_pct: laborPctValue,
@@ -755,7 +755,7 @@ export default function CostEngineSettings() {
                         shipping_pct: (data.shipping_percentage ?? 15) / 100,
                         global_import_tax_pct: (data.import_tax_percent ?? 0) / 100,
                         tax_pct: (data.tax_percent ?? 7) / 100,
-                        default_msrp_pct: (settings?.default_msrp_pct ?? 0.65),
+                        default_msrp_pct: (settings?.default_msrp_pct ?? 0.60),
                         minimum_margin_pct: (settings?.minimum_margin_pct ?? 0.35),
                         labor_pct: (settings?.labor_pct ?? 0.10),
                         labor_dealer_pct: ((settings as any)?.labor_dealer_pct ?? 0.35),
@@ -1145,7 +1145,7 @@ export default function CostEngineSettings() {
                         : 35;
                       const msrpPctDisplay = existingMargin && (existingMargin as any).msrp_pct != null
                         ? Math.round((existingMargin as any).msrp_pct * 100)
-                        : 65;
+                        : 60;
 
                       return (
                         <div
@@ -1177,7 +1177,7 @@ export default function CostEngineSettings() {
                                     value={editingMsrpPct}
                                     onChange={(e) => setEditingMsrpPct(e.target.value)}
                                     className="w-14 py-1 text-xs text-right justify-self-center"
-                                    placeholder="65"
+                                    placeholder="60"
                                   />
                                 </div>
                                 <button
@@ -1235,7 +1235,7 @@ export default function CostEngineSettings() {
                                     setEditingMarginId(existingMargin?.id || null);
                                     setEditingMarginCategoryId(existingMargin ? null : category.id);
                                     const marginFromDb = (existingMargin as any)?.minimum_margin_pct ?? (settings?.minimum_margin_pct ?? 0.35);
-                                    const msrpFromDb = (existingMargin as any)?.msrp_pct ?? (settings?.default_msrp_pct ?? 0.65);
+                                    const msrpFromDb = (existingMargin as any)?.msrp_pct ?? (settings?.default_msrp_pct ?? 0.60);
                                     setEditingMarginPercentage(Math.round(marginFromDb * 100).toString());
                                     setEditingMsrpPct(Math.round(msrpFromDb * 100).toString());
                                   }}
